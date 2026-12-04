@@ -1,6 +1,6 @@
 # RAG Local — Backend
 
-Sistema de **Retrieval-Augmented Generation** (RAG) 100% local con FastAPI, Ollama y ChromaDB. Sin APIs de pago, sin telemetría, tus datos se quedan en tu máquina.
+Sistema de **Retrieval-Augmented Generation** (RAG) 100% local con FastAPI, LM Studio y ChromaDB. Sin APIs de pago, sin telemetría, tus datos se quedan en tu máquina.
 
 ---
 
@@ -16,8 +16,8 @@ Sistema de **Retrieval-Augmented Generation** (RAG) 100% local con FastAPI, Olla
 ### Requisitos previos
 
 - **Python 3.11+**
-- **Ollama** instalado y corriendo ([descargar](https://ollama.com/download))
-- **24 GB+ VRAM** recomendados para el modelo por defecto (Gemma4:26b)
+- **LM Studio** con el servidor local activado ([descargar](https://lmstudio.ai)). Sirve cualquier servidor compatible con la API de OpenAI (llama.cpp, vLLM...)
+- **16 GB de VRAM** recomendados para el modelo por defecto (Gemma 4 26B A4B QAT, ~15 GB)
 
 ### Instalación
 
@@ -39,40 +39,43 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### Descargar modelos de Ollama
+### Descargar modelos en LM Studio
 
-```bash
-ollama pull mxbai-embed-large    # Embeddings (obligatorio)
-ollama pull gemma4:26b           # Chat con reasoning — 24 GB+ VRAM (recomendado)
-ollama pull qwen3.6:27b          # Modelo coding (código, programación) — 24 GB+ VRAM
-ollama pull deepseek-ocr         # OCR multimodal (imágenes y PDFs)
-# Alternativas más ligeras:
-# ollama pull gemma3:12b         # 12-16 GB VRAM
-# ollama pull gemma3:4b          # 8 GB VRAM
-# ollama pull llama3.2:3b        # 4-6 GB VRAM / CPU
-```
+| Uso | Modelo | Origen |
+|-----|--------|--------|
+| Chat (perfiles *rápido* y *razonamiento*), visión y OCR con visión | Gemma 4 26B A4B QAT | `google/gemma-4-26B-A4B-it-qat-q4_0-gguf` (oficial de Google) |
+| Programación (perfil *código*) | Inkling 2 Mini | `ggml-org/Inkling-2-Mini-GGUF` (equipo de llama.cpp) |
+| Embeddings | Qwen3-Embedding-4B | `Qwen/Qwen3-Embedding-4B-GGUF` (oficial de Qwen) — cargar **solo en CPU** (GPU offload 0) |
 
-> **Nota**: Gemma4:26b incluye capacidades de **reasoning** (cadena de pensamiento), lo que mejora significativamente la calidad de las respuestas RAG. El streaming diferencia entre tokens de `thinking` y `content`.
->
-> **Modelo coding**: Para preguntas sobre código o programación usa `qwen3.6:27b`, pasándolo como campo `model` en el body del mensaje.
+Se descargan solos la primera vez desde Hugging Face:
 
-### Configuración (opcional)
+- **Qwen3-Reranker-0.6B** (`Qwen/Qwen3-Reranker-0.6B`, oficial) — reranker en CPU, ~1,2 GB
+- **Docling** (IBM) — modelos de maquetación, tablas y OCR
 
-Crea un fichero `.env` en la raíz para sobreescribir valores por defecto:
+> En LM Studio: activar el servidor, crear un token de API y desactivar *"Only Keep Last JIT Loaded Model"*, para que el embedder y el modelo de chat convivan.
+
+### Configuración
+
+Crea un fichero `.env` en la raíz:
 
 ```env
-CORE_OLLAMA_CHAT_MODEL=gemma4:26b    # Modelo de chat por defecto
-CORE_OLLAMA_EMBED_MODEL=mxbai-embed-large
-CORE_OCR_MODEL=deepseek-ocr          # Modelo OCR multimodal (default: deepseek-ocr)
-CORE_CHUNK_SIZE=200                  # Palabras por chunk (default: 200)
-CORE_CHUNK_OVERLAP=20                # Solapamiento entre chunks (default: 20)
-CORE_RAG_TOP_K=10                    # Chunks de contexto enviados al LLM (default: 10)
-CORE_RAG_MAX_DISTANCE=1.2           # Umbral máximo de distancia coseno (default: 1.2)
-CORE_TTS_DEFAULT_VOICE=ef_dora       # Voz TTS por defecto (ef_dora, em_alex, em_santa...)
-CORE_TTS_MP3_BITRATE=64              # Bitrate del MP3 generado en kbps (default: 64)
+CORE_LLM_BASE_URL=http://localhost:1234/v1   # Servidor de LM Studio
+CORE_LLM_API_KEY=...                         # Token de API de LM Studio
+CORE_LLM_CHAT_MODEL=google/gemma-4-26b-a4b   # Identificadores exactos: `lms ls`
+CORE_LLM_CODING_MODEL=inkling-2-mini
+CORE_EMBED_MODEL=text-embedding-qwen3-embedding-4b
+CORE_RERANK_ENABLED=true                     # Reranker Qwen3 (CPU)
+CORE_OCR_ENGINE=docling                      # docling | vision
+CORE_CHUNK_SIZE=300                          # Palabras por chunk (default: 300)
+CORE_CHUNK_OVERLAP=50                        # Solapamiento entre chunks (default: 50)
+CORE_RAG_TOP_K=8                             # Chunks de contexto enviados al LLM (default: 8)
+CORE_TTS_DEFAULT_VOICE=ef_dora               # Voz TTS por defecto (ef_dora, em_alex, em_santa...)
+CORE_TTS_MP3_BITRATE=64                      # Bitrate del MP3 generado en kbps (default: 64)
 ```
 
-> El modelo se puede sobreescribir **por mensaje** enviando el campo `model` en el body. Ejemplo: `{ "content": "Escribe una función en Python...", "model": "qwen3.6:27b" }`.
+> **Perfiles de chat**: cada mensaje lleva `profile`: `fast` (Gemma 4 sin razonamiento), `reasoning` (Gemma 4 con razonamiento, por defecto) o `coding` (modelo de programación). También se puede forzar un modelo concreto con `model`.
+>
+> Al cambiar `CORE_EMBED_MODEL` hay que llamar a `POST /api/knowledge/reindex`: cada modelo genera vectores distintos y los índices se guardan separados por modelo.
 
 ### Ejecutar
 
@@ -82,17 +85,16 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
 La documentación interactiva (Swagger) estará disponible en: **http://localhost:8000/docs**
 
-### Pipeline RAG — Búsqueda híbrida
+### Pipeline RAG — Búsqueda híbrida + reranking
 
-El sistema utiliza un pipeline de búsqueda **híbrida** (semántica + keyword) para maximizar la relevancia del contexto:
-
-1. **Embedding de la pregunta** — Genera el vector de la query con `mxbai-embed-large`.
-2. **Detección de filtros** — Detecta si el usuario menciona un archivo concreto y aplica filtro por metadata.
-3. **Extracción de frases clave** — Extrae términos significativos de la pregunta (entrecomillados, bigramas y palabras largas) eliminando stop words.
-4. **Búsqueda semántica** — Recupera `top_k × 3` candidatos por similitud de embeddings (over-fetch).
-5. **Búsqueda keyword** — Para cada frase clave, busca chunks que contengan ese texto literal (`$contains`).
-6. **Fusión y ranking** — Deduplica, filtra por umbral de distancia, y prioriza los keyword matches sobre los semánticos.
-7. **Generación** — Construye el prompt con el contexto y hace streaming de la respuesta del LLM.
+1. **Ingesta** — Docling convierte PDF y DOCX a Markdown (tablas, columnas y OCR de escaneados); el texto se trocea por párrafos (~300 palabras, solape 50) y se indexa con **Qwen3-Embedding-4B**.
+2. **Embedding de la pregunta** — Con la instrucción de búsqueda de Qwen3-Embedding.
+3. **Detección de filtros** — Si el usuario menciona un archivo concreto, se filtra por metadata.
+4. **Extracción de frases clave** — Entrecomillados, bigramas y palabras largas, sin stop words.
+5. **Búsqueda semántica** — Recupera ~40 candidatos por similitud de embeddings.
+6. **Búsqueda keyword** — Chunks que contienen literalmente cada frase clave (`$contains`).
+7. **Reranking** — **Qwen3-Reranker-0.6B** lee pregunta y fragmento juntos y puntúa la relevancia real; pasan los 8 mejores.
+8. **Generación** — Prompt con el contexto y streaming de la respuesta del LLM.
 
 ### Endpoints principales
 
@@ -127,7 +129,7 @@ El sistema utiliza un pipeline de búsqueda **híbrida** (semántica + keyword) 
 | `/api/chat/conversations/search?q=` | `GET` | Buscar texto en historial |
 | `/api/chat/conversations/{id}` | `GET` | Obtener conversación con mensajes |
 | `/api/chat/conversations/{id}` | `DELETE` | Eliminar conversación |
-| `/api/chat/conversations/{id}/messages` | `POST` | Enviar mensaje + stream (SSE). Acepta `model` opcional |
+| `/api/chat/conversations/{id}/messages` | `POST` | Enviar mensaje + stream (SSE). Acepta `profile` (`fast` · `reasoning` · `coding`) y `model` opcionales |
 | `/api/chat/conversations/{id}/fork` | `POST` | Bifurcar conversación hasta un mensaje |
 | `/api/chat/conversations/{id}/forks` | `GET` | Listar bifurcaciones de una conversación |
 | `/api/chat/conversations/{id}/export?format=md\|pdf` | `GET` | Exportar conversación (Markdown o PDF) |
@@ -164,7 +166,7 @@ Campos de `POST /api/tts/audios` (exactamente un origen: `file`, `document_id` o
 | `speed` | Velocidad entre 0.5 y 2.0 (default: 1.0) |
 | `title` | Título del audio (default: nombre del archivo) |
 
-> **Motores TTS**: hay dos, ambos sobre ONNX Runtime en CPU (no consumen VRAM). **Kokoro-82M** es el más natural (voces `ef_dora`, `em_alex`, `em_santa`...) y **Piper** aporta voces en español de España (`piper_sharvard_f`, `piper_sharvard_m`) y es más rápido. Los modelos de voz de Ollama (`phonon`) todavía requieren MLX y solo funcionan en Mac con Apple Silicon. La primera vez se descargan automáticamente los modelos (~310 MB + ~27 MB de Kokoro, ~75 MB de Piper) a `data/tts_models/`.
+> **Motores TTS**: hay dos, ambos sobre ONNX Runtime en CPU (no consumen VRAM). **Kokoro-82M** es el más natural (voces `ef_dora`, `em_alex`, `em_santa`...) y **Piper** aporta voces en español de España (`piper_sharvard_f`, `piper_sharvard_m`) y es más rápido. La primera vez se descargan automáticamente los modelos (~310 MB + ~27 MB de Kokoro, ~75 MB de Piper) a `data/tts_models/`.
 >
 > El texto se lee de forma literal tras una limpieza: se eliminan cabeceras y pies repetidos, números de página, tablas, URLs y marcas de Markdown. Los PDFs escaneados no tienen texto: pásalos antes por OCR.
 
@@ -200,8 +202,8 @@ PDF, DOCX, EPUB, HTML, TXT, Markdown
 
 ### Nuevas funcionalidades
 
-- **Modo dual de chat** — Conversaciones en modo `general` (Gemma4:26b / Qwen3.6:27b) o `rag` (con colecciones seleccionadas)
-- **Modelo por mensaje** — Indica `model: "qwen3.6:27b"` en el body para usar el modelo coding en cualquier mensaje
+- **Modo dual de chat** — Conversaciones en modo `general` o `rag` (con colecciones seleccionadas)
+- **Perfiles por mensaje** — `fast`, `reasoning` o `coding` (Gemma 4 con o sin razonamiento, o Inkling 2 Mini para programación)
 - **Bifurcaciones** — Ramifica cualquier conversación a partir de un mensaje concreto
 - **Títulos automáticos** — El título se genera automáticamente tras el primer mensaje
 - **Exportación** — Descarga conversaciones en Markdown o PDF
@@ -211,7 +213,7 @@ PDF, DOCX, EPUB, HTML, TXT, Markdown
 - **Resumen de documentos** — Generado automáticamente tras la indexación
 - **Comparación de documentos** — Contrasta dos documentos vía SSE streaming
 - **Etiquetas** — Sistema de tags para organizar conversaciones y documentos
-- **OCR** — Extrae texto de imágenes y PDFs escaneados con `deepseek-ocr` y lo convierte a Markdown
+- **OCR** — Extrae texto de imágenes y PDFs escaneados a Markdown con Docling (por defecto) o con Gemma 4 con visión (`?engine=vision`, para fotos o letra a mano)
 - **TTS** — Convierte un documento, un rango de páginas o un texto en un MP3 con Kokoro-82M (voces en español, inglés, francés, italiano y portugués)
 
 ### Stack tecnológico
@@ -219,7 +221,9 @@ PDF, DOCX, EPUB, HTML, TXT, Markdown
 | Componente | Función |
 |-----------|-------|
 | **FastAPI** | API REST async |
-| **Ollama** | LLM local (Gemma4:26b · Qwen3.6:27b) + embeddings (mxbai-embed-large) + OCR (deepseek-ocr) |
+| **LM Studio** (API OpenAI-compatible) | LLM local (Gemma 4 26B A4B · Inkling 2 Mini) + embeddings (Qwen3-Embedding-4B) |
+| **Qwen3-Reranker-0.6B** (transformers, CPU) | Reranking de los fragmentos recuperados |
+| **Docling** (IBM) | Conversión de PDF/DOCX a Markdown y OCR |
 | **ChromaDB** | Base de datos vectorial (distancia coseno) |
 | **SQLite + SQLAlchemy** | Metadata async (conversaciones, documentos, colecciones, tags, OCR) |
 | **SSE (sse-starlette)** | Streaming de respuestas con thinking/sources/content |
@@ -237,8 +241,8 @@ PDF, DOCX, EPUB, HTML, TXT, Markdown
 ### Prerequisites
 
 - **Python 3.11+**
-- **Ollama** installed and running ([download](https://ollama.com/download))
-- **24 GB+ VRAM** recommended for the default model (Gemma4:26b)
+- **LM Studio** with the local server enabled ([download](https://lmstudio.ai)). Any OpenAI-compatible server works (llama.cpp, vLLM...)
+- **16 GB VRAM** recommended for the default model (Gemma 4 26B A4B QAT, ~15 GB)
 
 ### Installation
 
@@ -260,39 +264,43 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### Download Ollama models
+### Download models in LM Studio
 
-```bash
-ollama pull mxbai-embed-large    # Embeddings (required)
-ollama pull gemma4:26b           # Chat with reasoning — 24 GB+ VRAM (recommended)
-ollama pull qwen3.6:27b          # Coding model (code & programming) — 24 GB+ VRAM
-ollama pull deepseek-ocr         # Multimodal OCR (images & PDFs)
-# Lighter alternatives:
-# ollama pull gemma3:12b         # 12-16 GB VRAM
-# ollama pull gemma3:4b          # 8 GB VRAM
-# ollama pull llama3.2:3b        # 4-6 GB VRAM / CPU
-```
+| Use | Model | Source |
+|-----|-------|--------|
+| Chat (*fast* and *reasoning* profiles), vision and vision OCR | Gemma 4 26B A4B QAT | `google/gemma-4-26B-A4B-it-qat-q4_0-gguf` (official, Google) |
+| Coding (*coding* profile) | Inkling 2 Mini | `ggml-org/Inkling-2-Mini-GGUF` (llama.cpp team) |
+| Embeddings | Qwen3-Embedding-4B | `Qwen/Qwen3-Embedding-4B-GGUF` (official, Qwen) — load **on CPU only** (GPU offload 0) |
 
-> **Note**: Gemma4:26b includes **reasoning** capabilities (chain of thought), which significantly improves RAG response quality. Streaming differentiates between `thinking` and `content` tokens.
->
-> **Coding model**: For code-related questions use `qwen3.6:27b` by passing it as the `model` field in the message body.
+Downloaded automatically from Hugging Face on first use:
 
-### Configuration (optional)
+- **Qwen3-Reranker-0.6B** (`Qwen/Qwen3-Reranker-0.6B`, official) — CPU reranker, ~1.2 GB
+- **Docling** (IBM) — layout, table and OCR models
 
-Create a `.env` file at the project root to override defaults:
+> In LM Studio: start the server, create an API token and disable *"Only Keep Last JIT Loaded Model"* so the embedder and the chat model can stay loaded together.
+
+### Configuration
+
+Create a `.env` file in the project root:
 
 ```env
-CORE_OLLAMA_CHAT_MODEL=gemma4:26b    # Default chat model
-CORE_OLLAMA_EMBED_MODEL=mxbai-embed-large
-CORE_CHUNK_SIZE=200                  # Words per chunk (default: 200)
-CORE_CHUNK_OVERLAP=20                # Overlap between chunks (default: 20)
-CORE_RAG_TOP_K=10                    # Context chunks sent to the LLM (default: 10)
-CORE_RAG_MAX_DISTANCE=1.2           # Max cosine distance threshold (default: 1.2)
-CORE_TTS_DEFAULT_VOICE=ef_dora       # Default TTS voice (ef_dora, em_alex, em_santa...)
-CORE_TTS_MP3_BITRATE=64              # Bitrate of the generated MP3 in kbps (default: 64)
+CORE_LLM_BASE_URL=http://localhost:1234/v1   # LM Studio server
+CORE_LLM_API_KEY=...                         # LM Studio API token
+CORE_LLM_CHAT_MODEL=google/gemma-4-26b-a4b   # Exact identifiers: `lms ls`
+CORE_LLM_CODING_MODEL=inkling-2-mini
+CORE_EMBED_MODEL=text-embedding-qwen3-embedding-4b
+CORE_RERANK_ENABLED=true                     # Qwen3 reranker (CPU)
+CORE_OCR_ENGINE=docling                      # docling | vision
+CORE_CHUNK_SIZE=300                          # Words per chunk (default: 300)
+CORE_CHUNK_OVERLAP=50                        # Overlap between chunks (default: 50)
+CORE_RAG_TOP_K=8                             # Context chunks sent to the LLM (default: 8)
+CORE_TTS_DEFAULT_VOICE=ef_dora               # Default TTS voice (ef_dora, em_alex, em_santa...)
+CORE_TTS_MP3_BITRATE=64                      # Generated MP3 bitrate in kbps (default: 64)
 ```
 
-> The model can be overridden **per message** by sending the `model` field in the body. Example: `{ "content": "Write a Python function...", "model": "qwen3.6:27b" }`.
+> **Chat profiles**: each message carries `profile`: `fast` (Gemma 4 without reasoning), `reasoning` (Gemma 4 with reasoning, default) or `coding` (coding model). A specific model can also be forced with `model`.
+>
+> After changing `CORE_EMBED_MODEL`, call `POST /api/knowledge/reindex`: each model produces different vectors and indexes are stored separately per model.
 
 ### Run
 
@@ -302,17 +310,16 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
 Interactive API docs (Swagger) available at: **http://localhost:8000/docs**
 
-### RAG Pipeline — Hybrid search
+### RAG Pipeline — Hybrid search + reranking
 
-The system uses a **hybrid** search pipeline (semantic + keyword) to maximize context relevance:
-
-1. **Query embedding** — Generates the query vector with `mxbai-embed-large`.
-2. **Filter detection** — Detects if the user mentions a specific file and applies a metadata filter.
-3. **Key phrase extraction** — Extracts significant terms from the query (quoted text, bigrams and long words) after removing stop words.
-4. **Semantic search** — Retrieves `top_k × 3` candidates by embedding similarity (over-fetch).
-5. **Keyword search** — For each key phrase, finds chunks containing that literal text (`$contains`).
-6. **Merge and ranking** — Deduplicates, filters by distance threshold, and prioritizes keyword matches over semantic ones.
-7. **Generation** — Builds the prompt with context and streams the LLM response.
+1. **Ingestion** — Docling converts PDF and DOCX to Markdown (tables, columns and OCR for scans); text is split by paragraphs (~300 words, 50 overlap) and indexed with **Qwen3-Embedding-4B**.
+2. **Query embedding** — Using Qwen3-Embedding's retrieval instruction.
+3. **Filter detection** — If the user mentions a specific file, results are filtered by metadata.
+4. **Key phrase extraction** — Quoted text, bigrams and long words, without stop words.
+5. **Semantic search** — Retrieves ~40 candidates by embedding similarity.
+6. **Keyword search** — Chunks that literally contain each key phrase (`$contains`).
+7. **Reranking** — **Qwen3-Reranker-0.6B** reads question and passage together and scores real relevance; the top 8 are kept.
+8. **Generation** — Prompt with the context and streamed LLM response.
 
 ### Main endpoints
 
@@ -347,7 +354,7 @@ The system uses a **hybrid** search pipeline (semantic + keyword) to maximize co
 | `/api/chat/conversations/search?q=` | `GET` | Search text across conversation history |
 | `/api/chat/conversations/{id}` | `GET` | Get conversation with messages |
 | `/api/chat/conversations/{id}` | `DELETE` | Delete conversation |
-| `/api/chat/conversations/{id}/messages` | `POST` | Send message + stream (SSE). Optional `model` field |
+| `/api/chat/conversations/{id}/messages` | `POST` | Send message + stream (SSE). Optional `profile` (`fast` · `reasoning` · `coding`) and `model` fields |
 | `/api/chat/conversations/{id}/fork` | `POST` | Fork conversation up to a specific message |
 | `/api/chat/conversations/{id}/forks` | `GET` | List forks of a conversation |
 | `/api/chat/conversations/{id}/export?format=md\|pdf` | `GET` | Export conversation (Markdown or PDF) |
@@ -384,7 +391,7 @@ Fields of `POST /api/tts/audios` (exactly one source: `file`, `document_id` or `
 | `speed` | Speed between 0.5 and 2.0 (default: 1.0) |
 | `title` | Audio title (default: file name) |
 
-> **TTS engines**: there are two, both on ONNX Runtime (CPU, no VRAM used). **Kokoro-82M** is the most natural (voices `ef_dora`, `em_alex`, `em_santa`...) and **Piper** adds Spain-Spanish voices (`piper_sharvard_f`, `piper_sharvard_m`) and is faster. Ollama's speech models (`phonon`) still require MLX and only run on Apple Silicon Macs. On first use the models (~310 MB + ~27 MB for Kokoro, ~75 MB for Piper) are downloaded automatically to `data/tts_models/`.
+> **TTS engines**: there are two, both on ONNX Runtime (CPU, no VRAM used). **Kokoro-82M** is the most natural (voices `ef_dora`, `em_alex`, `em_santa`...) and **Piper** adds Spain-Spanish voices (`piper_sharvard_f`, `piper_sharvard_m`) and is faster. On first use the models (~310 MB + ~27 MB for Kokoro, ~75 MB for Piper) are downloaded automatically to `data/tts_models/`.
 >
 > Text is read literally after a cleanup pass: repeated headers and footers, page numbers, tables, URLs and Markdown marks are removed. Scanned PDFs contain no text: run them through OCR first.
 
@@ -421,7 +428,7 @@ PDF, DOCX, EPUB, HTML, TXT, Markdown
 ### New features
 
 - **Dual chat mode** — Conversations in `general` mode (Gemma4:26b / Qwen3.6:27b) or `rag` mode (with selected collections)
-- **Per-message model** — Pass `model: "qwen3.6:27b"` in the body to use the coding model on any message
+- **Per-message profiles** — `fast`, `reasoning` or `coding` (Gemma 4 with or without reasoning, or Inkling 2 Mini for coding)
 - **Conversation forking** — Branch any conversation from a specific message
 - **Auto-titles** — Conversation title is auto-generated after the first message
 - **Export** — Download conversations as Markdown or PDF
@@ -431,7 +438,7 @@ PDF, DOCX, EPUB, HTML, TXT, Markdown
 - **Document summaries** — Auto-generated after indexing
 - **Document comparison** — Compare two documents via SSE streaming
 - **Tags** — Label system for organizing conversations and documents
-- **OCR** — Extracts text from scanned images and PDFs with `deepseek-ocr` and converts it to Markdown
+- **OCR** — Extracts text from scanned images and PDFs to Markdown with Docling (default) or Gemma 4 vision (`?engine=vision`, for photos or handwriting)
 - **TTS** — Turns a document, a page range or a text into an MP3 with Kokoro-82M (Spanish, English, French, Italian and Portuguese voices)
 
 ### Tech stack
@@ -439,7 +446,9 @@ PDF, DOCX, EPUB, HTML, TXT, Markdown
 | Component | Role |
 |-----------|------|
 | **FastAPI** | Async REST API |
-| **Ollama** | Local LLM (Gemma4:26b · Qwen3.6:27b) + embeddings (mxbai-embed-large) + OCR (deepseek-ocr) |
+| **LM Studio** (OpenAI-compatible API) | Local LLM (Gemma 4 26B A4B · Inkling 2 Mini) + embeddings (Qwen3-Embedding-4B) |
+| **Qwen3-Reranker-0.6B** (transformers, CPU) | Reranking of retrieved passages |
+| **Docling** (IBM) | PDF/DOCX to Markdown conversion and OCR |
 | **ChromaDB** | Vector database (cosine distance) |
 | **SQLite + SQLAlchemy** | Async metadata (conversations, documents, collections, tags, OCR) |
 | **SSE (sse-starlette)** | Response streaming with thinking/sources/content |

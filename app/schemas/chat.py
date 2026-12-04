@@ -1,11 +1,20 @@
 from datetime import datetime
+from typing import Literal
+
 from pydantic import BaseModel, field_validator
 import json
+
+# Perfiles de chat: el backend decide modelo y razonamiento.
+#   fast      → modelo de chat sin razonamiento
+#   reasoning → modelo de chat con razonamiento
+#   coding    → modelo de programación
+ChatProfile = Literal["fast", "reasoning", "coding"]
 
 
 class MessageCreate(BaseModel):
     content: str
-    model: str | None = None  # None → usa el modelo por defecto del settings
+    profile: ChatProfile = "reasoning"
+    model: str | None = None  # Fuerza un modelo concreto (id de LM Studio); ignora el perfil
 
 
 class MessageResponse(BaseModel):

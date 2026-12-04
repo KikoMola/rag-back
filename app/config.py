@@ -23,17 +23,39 @@ class Settings(BaseSettings):
     tts_piper_base_url: str = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
     tts_piper_voice: str = "es/es_ES/sharvard/medium/es_ES-sharvard-medium"
 
-    # --- Ollama ---
-    ollama_base_url: str = "http://localhost:11434"
-    ollama_chat_model: str = "gemma4:26b"
-    ollama_embed_model: str = "mxbai-embed-large"
-    ocr_model: str = "deepseek-ocr"
+    # --- LLM local (LM Studio o cualquier servidor compatible con OpenAI) ---
+    llm_base_url: str = "http://localhost:1234/v1"
+    llm_api_key: str = ""
+    llm_chat_model: str = "google/gemma-4-26b-a4b"   # perfiles "fast" y "reasoning"
+    llm_coding_model: str = "inkling-2-mini"         # perfil "coding"
+    llm_vision_model: str = "google/gemma-4-26b-a4b"
+
+    # --- Embeddings (Qwen3-Embedding-4B, GGUF oficial de Qwen) ---
+    embed_model: str = "text-embedding-qwen3-embedding-4b"
+    embed_query_instruction: str = (
+        "Given a question, retrieve relevant passages from the documents that answer the question"
+    )
+
+    # --- Reranker (pesos oficiales de Qwen, transformers en CPU) ---
+    rerank_enabled: bool = True
+    rerank_model: str = "Qwen/Qwen3-Reranker-0.6B"
+    rerank_instruction: str = (
+        "Given a question, judge whether the passage contains information that answers the question"
+    )
+    rerank_candidates: int = 40
+    rerank_min_score: float = 0.05
+    rerank_threads: int = 8
+
+    # --- Extracción de documentos y OCR ---
+    docling_enabled: bool = True
+    ocr_engine: str = "docling"  # "docling" (OCR clásico) | "vision" (modelo con visión)
+    ocr_vision_model: str = "google/gemma-4-26b-a4b"
 
     # --- RAG ---
-    chunk_size: int = 200
-    chunk_overlap: int = 20
-    rag_top_k: int = 10
-    rag_max_distance: float = 1.2
+    chunk_size: int = 300
+    chunk_overlap: int = 50
+    rag_top_k: int = 8
+    rag_max_distance: float = 0.75  # distancia coseno máxima (solo sin reranker)
 
     # --- CORS ---
     cors_origins: list[str] = [

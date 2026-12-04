@@ -1,4 +1,6 @@
+import logging
 import re
+import threading
 from pathlib import Path
 
 import fitz  # PyMuPDF
@@ -8,11 +10,14 @@ from ebooklib import epub
 
 from app.config import settings
 
+logger = logging.getLogger(__name__)
 
-# ─── Extracción de texto ─────────────────────────────────────────────
+_converter = None
+_converter_lock = threading.Lock()
+
 
 def extract_text(filepath: str) -> str:
-    """Extraer texto plano de un documento según su extensión."""
+    """Extract text from a document based on its extension."""
     path = Path(filepath)
     ext = path.suffix.lower()
     extractors = {
@@ -27,7 +32,42 @@ def extract_text(filepath: str) -> str:
     extractor = extractors.get(ext)
     if not extractor:
         raise ValueError(f"Formato no soportado: {ext}")
+
+    # Docling (IBM) entiende maquetación, tablas, columnas y PDFs escaneados (OCR).
+    if settings.docling_enabled and ext in (".pdf", ".docx"):
+        try:
+            text = _extract_docling(filepath)
+            if text.strip():
+                return text
+            logger.warning("Docling no extrajo texto de %s; usando extractor básico", path.name)
+        except Exception:
+            logger.exception("Docling falló con %s; usando extractor básico", path.name)
+
     return extractor(filepath)
+
+
+def _get_converter():
+    global _converter
+    with _converter_lock:
+        if _converter is None:
+            from docling.document_converter import DocumentConverter
+
+            logger.info("Inicializando Docling (la primera vez descarga sus modelos)...")
+            _converter = DocumentConverter()
+        return _converter
+
+
+def convert_with_docling(filepath: str) -> tuple[str, int]:
+    """Convierte un documento o imagen a Markdown con Docling. Devuelve (markdown, nº de páginas)."""
+    result = _get_converter().convert(filepath)
+    markdown = result.document.export_to_markdown()
+    # Quitar los marcadores de imagen que Docling deja en el Markdown
+    markdown = re.sub(r"<!-- image -->\n?", "", markdown)
+    return markdown, len(result.document.pages)
+
+
+def _extract_docling(filepath: str) -> str:
+    return convert_with_docling(filepath)[0]
 
 
 def _extract_pdf(filepath: str) -> str:
@@ -68,37 +108,59 @@ def _extract_text(filepath: str) -> str:
         return f.read()
 
 
-# ─── Chunking ────────────────────────────────────────────────────────
-
 def chunk_text(
     text: str,
     chunk_size: int | None = None,
     chunk_overlap: int | None = None,
 ) -> list[str]:
-    """Dividir texto en chunks de tamaño aproximado (por palabras) con solapamiento."""
+    """Trocea el texto respetando párrafos (y tablas Markdown) hasta ~chunk_size palabras.
+
+    Los párrafos más largos que chunk_size se parten por palabras. Cada fragmento
+    arranca con las últimas ~chunk_overlap palabras del anterior para no perder contexto.
+    """
     chunk_size = chunk_size or settings.chunk_size
     chunk_overlap = chunk_overlap or settings.chunk_overlap
 
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    text = text.strip()
+    text = re.sub(r"\r\n?", "\n", text)
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
     if not text:
         return []
 
-    words = text.split()
+    # Unidades: párrafos; los gigantes se parten en trozos de chunk_size palabras
+    units: list[str] = []
+    for para in (p.strip() for p in text.split("\n\n")):
+        if not para:
+            continue
+        words = para.split()
+        if len(words) <= chunk_size:
+            units.append(para)
+        else:
+            step = max(1, chunk_size - chunk_overlap)
+            for i in range(0, len(words), step):
+                units.append(" ".join(words[i:i + chunk_size]))
+                if i + chunk_size >= len(words):
+                    break
+
     chunks: list[str] = []
-    start = 0
-
-    while start < len(words):
-        end = start + chunk_size
-        chunk = " ".join(words[start:end])
-        chunks.append(chunk)
-        start += chunk_size - chunk_overlap
-
+    current: list[str] = []
+    current_words = 0
+    for unit in units:
+        n = len(unit.split())
+        if current and current_words + n > chunk_size:
+            chunks.append("\n\n".join(current))
+            # Solape: últimas palabras del fragmento anterior
+            tail = " ".join(" ".join(current).split()[-chunk_overlap:]) if chunk_overlap else ""
+            current = [tail] if tail else []
+            current_words = len(tail.split())
+        current.append(unit)
+        current_words += n
+    if current:
+        chunks.append("\n\n".join(current))
     return chunks
 
 
 def get_format_from_filename(filename: str) -> str:
-    """Obtener formato normalizado a partir del nombre de archivo."""
     ext = Path(filename).suffix.lower().lstrip(".")
     format_map = {"htm": "html"}
     return format_map.get(ext, ext)

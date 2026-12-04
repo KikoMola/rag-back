@@ -16,3 +16,6 @@ fpdf2>=2.7.0
 kokoro-onnx>=0.4.7
 lameenc>=1.8.0
 piper-tts>=1.8.0
+docling>=2.0.0
+transformers>=4.51.0
+torch>=2.4.0

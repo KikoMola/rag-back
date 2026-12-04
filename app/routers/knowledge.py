@@ -87,7 +87,7 @@ async def delete_collection(
     if not collection:
         raise HTTPException(status_code=404, detail="Colección no encontrada")
 
-    chroma_client.delete_collection(f"knowledge_col_{collection_id}")
+    chroma_client.delete_collection(rag_service.chroma_collection_name(collection_id))
 
     await session.delete(collection)
     await session.commit()
@@ -281,6 +281,13 @@ async def suggested_questions(
 
 
 # ─── Comparación de documentos ────────────────────────────────────────
+
+@router.post("/reindex")
+async def reindex_knowledge():
+    """Reconstruye todos los índices vectoriales con el modelo de embeddings actual."""
+    queued = await rag_service.reindex_all()
+    return {"status": "reindexing", "documents": queued}
+
 
 @router.post("/documents/compare")
 async def compare_documents(
