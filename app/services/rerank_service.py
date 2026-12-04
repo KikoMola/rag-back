@@ -70,7 +70,7 @@ def _score_sync(query: str, docs: list[str]) -> list[float]:
             max_length=max_body,
         )
         enc["input_ids"] = [_prefix_ids + ids + _suffix_ids for ids in enc["input_ids"]]
-        batch = _tokenizer.pad(enc, padding=True, return_tensors="pt", max_length=_MAX_LENGTH)
+        batch = _tokenizer.pad(enc, padding=True, return_tensors="pt")
         with torch.no_grad():
             logits = _model(**batch).logits[:, -1, :]
             pair_logits = torch.stack([logits[:, _token_no], logits[:, _token_yes]], dim=1)
