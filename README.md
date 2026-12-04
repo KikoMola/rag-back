@@ -61,7 +61,7 @@ Crea un fichero `.env` en la raíz:
 ```env
 CORE_LLM_BASE_URL=http://localhost:1234/v1   # Servidor de LM Studio
 CORE_LLM_API_KEY=...                         # Token de API de LM Studio
-CORE_LLM_CHAT_MODEL=google/gemma-4-26b-a4b   # Identificadores exactos: `lms ls`
+CORE_LLM_CHAT_MODEL=gemma-4-26b-a4b-it-qat   # Identificadores exactos: `lms ls`
 CORE_LLM_CODING_MODEL=inkling-2-mini
 CORE_EMBED_MODEL=text-embedding-qwen3-embedding-4b
 CORE_RERANK_ENABLED=true                     # Reranker Qwen3 (CPU)
@@ -286,7 +286,7 @@ Create a `.env` file in the project root:
 ```env
 CORE_LLM_BASE_URL=http://localhost:1234/v1   # LM Studio server
 CORE_LLM_API_KEY=...                         # LM Studio API token
-CORE_LLM_CHAT_MODEL=google/gemma-4-26b-a4b   # Exact identifiers: `lms ls`
+CORE_LLM_CHAT_MODEL=gemma-4-26b-a4b-it-qat   # Exact identifiers: `lms ls`
 CORE_LLM_CODING_MODEL=inkling-2-mini
 CORE_EMBED_MODEL=text-embedding-qwen3-embedding-4b
 CORE_RERANK_ENABLED=true                     # Qwen3 reranker (CPU)

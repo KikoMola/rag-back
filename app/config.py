@@ -26,9 +26,9 @@ class Settings(BaseSettings):
     # --- LLM local (LM Studio o cualquier servidor compatible con OpenAI) ---
     llm_base_url: str = "http://localhost:1234/v1"
     llm_api_key: str = ""
-    llm_chat_model: str = "google/gemma-4-26b-a4b"   # perfiles "fast" y "reasoning"
+    llm_chat_model: str = "gemma-4-26b-a4b-it-qat"   # perfiles "fast" y "reasoning"
     llm_coding_model: str = "inkling-2-mini"         # perfil "coding"
-    llm_vision_model: str = "google/gemma-4-26b-a4b"
+    llm_vision_model: str = "gemma-4-26b-a4b-it-qat"
 
     # --- Embeddings (Qwen3-Embedding-4B, GGUF oficial de Qwen) ---
     embed_model: str = "text-embedding-qwen3-embedding-4b"
@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     # --- Extracción de documentos y OCR ---
     docling_enabled: bool = True
     ocr_engine: str = "docling"  # "docling" (OCR clásico) | "vision" (modelo con visión)
-    ocr_vision_model: str = "google/gemma-4-26b-a4b"
+    ocr_vision_model: str = "gemma-4-26b-a4b-it-qat"
 
     # --- RAG ---
     chunk_size: int = 300
