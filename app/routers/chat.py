@@ -20,7 +20,7 @@ from app.schemas.chat import (
     ConversationResponse,
     MessageCreate,
 )
-from app.services import ollama_service
+from app.services import llm_service
 from app.services import rag_service
 
 router = APIRouter()
@@ -139,6 +139,7 @@ async def send_message(
         )
 
     mode = conversation.mode
+    model, think = _resolve_profile(body)
     collection_ids = (
         json.loads(conversation.collection_ids_json)
         if conversation.collection_ids_json
@@ -153,11 +154,11 @@ async def send_message(
             for msg in conversation.messages
         ]
         return EventSourceResponse(_rag_generator(
-            conversation_id, body.content, collection_ids, history, model=body.model
+            conversation_id, body.content, collection_ids, history, model=model, think=think
         ))
     else:
-        # Modo general: chat directo con Ollama
-        ollama_messages = [
+        # Modo general: chat directo con el LLM
+        llm_messages = [
             {
                 "role": "system",
                 "content": "Eres C.O.R.E., un asistente de inteligencia artificial "
@@ -165,16 +166,32 @@ async def send_message(
             },
         ]
         for msg in conversation.messages:
-            ollama_messages.append({"role": msg.role, "content": msg.content})
-        ollama_messages.append({"role": "user", "content": body.content})
-        return EventSourceResponse(_general_generator(conversation_id, ollama_messages, model=body.model))
+            llm_messages.append({"role": msg.role, "content": msg.content})
+        llm_messages.append({"role": "user", "content": body.content})
+        return EventSourceResponse(
+            _general_generator(conversation_id, llm_messages, model=model, think=think)
+        )
 
 
-async def _general_generator(conversation_id: int, ollama_messages: list[dict], model: str | None = None):
+def _resolve_profile(body: MessageCreate) -> tuple[str, bool]:
+    """Traduce el perfil de chat a (modelo, razonamiento activado)."""
+    if body.model:
+        return body.model, body.profile == "reasoning"
+    if body.profile == "coding":
+        return settings.llm_coding_model, False
+    return settings.llm_chat_model, body.profile == "reasoning"
+
+
+async def _general_generator(
+    conversation_id: int,
+    llm_messages: list[dict],
+    model: str | None = None,
+    think: bool = False,
+):
     """SSE generator para modo general."""
     full_response = ""
     try:
-        async for stream_token in ollama_service.chat_stream(ollama_messages, model=model):
+        async for stream_token in llm_service.chat_stream(llm_messages, model=model, think=think):
             if stream_token["type"] == "thinking":
                 yield {"event": "thinking", "data": json.dumps({"token": stream_token["token"]})}
             else:
@@ -203,6 +220,7 @@ async def _rag_generator(
     collection_ids: list[int] | None,
     history: list[dict],
     model: str | None = None,
+    think: bool = False,
 ):
     """SSE generator para modo RAG."""
     full_response = ""
@@ -213,6 +231,7 @@ async def _rag_generator(
             top_k=settings.rag_top_k,
             history=history,
             model=model,
+            think=think,
         ):
             if stream_token["type"] == "thinking":
                 yield {"event": "thinking", "data": json.dumps({"token": stream_token["token"]})}
@@ -240,7 +259,7 @@ async def _rag_generator(
 
 async def _auto_title(conversation_id: int, first_message: str) -> None:
     """Genera y guarda un título automático para la conversación."""
-    title = await ollama_service.generate_title(first_message)
+    title = await llm_service.generate_title(first_message)
     async with _bg_session() as session:
         result = await session.execute(
             select(Conversation).where(Conversation.id == conversation_id)

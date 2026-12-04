@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import re
@@ -9,14 +10,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import async_session
 from app.models.document import Document
-from app.services import ollama_service
+from app.services import llm_service, rerank_service
 from app.services.document_processor import chunk_text, extract_text
-from app.services.ollama_service import StreamToken
 from app.vectorstore import chroma_client
 
 logger = logging.getLogger(__name__)
 
-COLLECTION_PREFIX = "knowledge_col_"
+COLLECTION_BASE_PREFIX = "knowledge_"
+
+# Tokens del stream: {"type": "thinking" | "content" | "sources", "token": str}
+StreamToken = dict[str, str]
+
+# Ingesta de documentos de uno en uno: Docling y los embeddings son pesados.
+_ingest_lock = asyncio.Lock()
 
 RAG_SYSTEM_PROMPT = (
     "Eres C.O.R.E., un asistente de inteligencia artificial especializado en "
@@ -30,9 +36,15 @@ RAG_SYSTEM_PROMPT = (
 )
 
 
-def _chroma_collection_name(collection_id: int) -> str:
-    """Nombre de la colección en ChromaDB. Prefijo para evitar colisiones."""
-    return f"{COLLECTION_PREFIX}{collection_id}"
+def _collection_prefix() -> str:
+    """Prefijo ligado al modelo de embeddings: cambiar de modelo usa colecciones nuevas."""
+    slug = re.sub(r"[^a-zA-Z0-9-]+", "-", settings.embed_model).strip("-").lower()[:40]
+    return f"{COLLECTION_BASE_PREFIX}{slug}_col_"
+
+
+def chroma_collection_name(collection_id: int) -> str:
+    """Nombre de la colección en ChromaDB (por colección y modelo de embeddings)."""
+    return f"{_collection_prefix()}{collection_id}"
 
 
 # ─── INGESTA ─────────────────────────────────────────────────────────
@@ -45,11 +57,16 @@ async def ingest_document(document_id: int) -> None:
     1. Leer registro de BD
     2. Extraer texto según formato
     3. Dividir en chunks con solapamiento
-    4. Generar embeddings via Ollama
+    4. Generar embeddings (Qwen3-Embedding vía LM Studio)
     5. Almacenar en ChromaDB con metadata
     6. Generar resumen automático (primeros N chunks)
     7. Actualizar estado en BD
     """
+    async with _ingest_lock:
+        await _ingest_document(document_id)
+
+
+async def _ingest_document(document_id: int) -> None:
     async with async_session() as session:
         result = await session.execute(
             select(Document).where(Document.id == document_id)
@@ -63,7 +80,7 @@ async def ingest_document(document_id: int) -> None:
             await session.commit()
 
             # 1. Extraer texto
-            text = extract_text(doc.filepath)
+            text = await asyncio.to_thread(extract_text, doc.filepath)
             if not text.strip():
                 doc.status = "error"
                 doc.error_message = "No se pudo extraer texto del documento"
@@ -79,10 +96,11 @@ async def ingest_document(document_id: int) -> None:
                 return
 
             # 3. Generar embeddings
-            embeddings = await ollama_service.generate_embeddings(chunks)
+            embeddings = await llm_service.generate_embeddings(chunks)
 
-            # 4. Almacenar en ChromaDB
-            collection_name = _chroma_collection_name(doc.collection_id)
+            # 4. Almacenar en ChromaDB (sustituyendo chunks previos del documento)
+            collection_name = chroma_collection_name(doc.collection_id)
+            chroma_client.delete_documents_by_source(collection_name, str(doc.id))
             ids = [f"doc_{doc.id}_chunk_{i}" for i in range(len(chunks))]
             metadatas = [
                 {
@@ -223,6 +241,7 @@ async def query_knowledge(
     top_k: int = 5,
     history: list[dict] | None = None,
     model: str | None = None,
+    think: bool = False,
 ) -> AsyncGenerator[StreamToken, None]:
     """
     Pipeline de consulta RAG con búsqueda híbrida (semántica + keyword):
@@ -231,11 +250,13 @@ async def query_knowledge(
     3. Detectar filtros (filename mencionado, frases clave)
     4. Búsqueda semántica (embedding similarity)
     5. Búsqueda keyword ($contains en texto de chunks)
-    6. Fusionar y deduplicar resultados
+    6. Fusionar, deduplicar y reordenar con el reranker (Qwen3-Reranker)
     7. Construir prompt con contexto y hacer streaming
     """
-    # 1. Embedding de la pregunta
-    query_embedding = (await ollama_service.generate_embeddings([question]))[0]
+    use_rerank = settings.rerank_enabled
+
+    # 1. Embedding de la pregunta (con la instrucción de consulta de Qwen3-Embedding)
+    query_embedding = (await llm_service.generate_embeddings([question], is_query=True))[0]
 
     # 2. Determinar en qué colecciones buscar
     if not collection_ids:
@@ -252,13 +273,13 @@ async def query_knowledge(
 
     key_phrases = _extract_key_phrases(question)
 
-    # 4. Búsqueda semántica (over-fetch ×3)
-    fetch_k = top_k * 3
+    # 4. Búsqueda semántica (over-fetch: candidatos para el reranker)
+    fetch_k = max(settings.rerank_candidates, top_k * 3) if use_rerank else top_k * 3
     seen_texts: set[str] = set()
     all_chunks: list[dict] = []
 
     for col_id in collection_ids:
-        collection_name = _chroma_collection_name(col_id)
+        collection_name = chroma_collection_name(col_id)
         if not chroma_client.collection_exists(collection_name):
             continue
         results = chroma_client.query_collection(
@@ -287,7 +308,7 @@ async def query_knowledge(
     #    contengan ese texto literal (complementa la búsqueda semántica)
     for phrase in key_phrases:
         for col_id in collection_ids:
-            collection_name = _chroma_collection_name(col_id)
+            collection_name = chroma_collection_name(col_id)
             if not chroma_client.collection_exists(collection_name):
                 continue
             try:
@@ -317,15 +338,30 @@ async def query_knowledge(
                 # $contains puede fallar si la frase no existe; ignorar
                 continue
 
-    # 6. Ordenar: priorizar keyword matches, luego por distancia
-    max_distance = settings.rag_max_distance
-    all_chunks = [c for c in all_chunks if c["distance"] <= max_distance]
-    all_chunks.sort(key=lambda c: (not c["keyword_match"], c["distance"]))
-    top_chunks = all_chunks[:top_k]
+    # 6. Reranker: lee pregunta y fragmento juntos y puntúa la relevancia real
+    top_chunks: list[dict] = []
+    if use_rerank and all_chunks:
+        try:
+            scores = await rerank_service.rerank(question, [c["text"] for c in all_chunks])
+            for chunk, score in zip(all_chunks, scores):
+                chunk["score"] = score
+            ranked = sorted(all_chunks, key=lambda c: c["score"], reverse=True)
+            top_chunks = [c for c in ranked if c["score"] >= settings.rerank_min_score][:top_k]
+        except Exception:
+            logger.exception("Reranker falló; usando orden por similitud")
+            use_rerank = False
+
+    if not use_rerank:
+        # Sin reranker: filtrar por distancia y priorizar keyword matches
+        max_distance = settings.rag_max_distance
+        all_chunks = [c for c in all_chunks if c["distance"] <= max_distance]
+        all_chunks.sort(key=lambda c: (not c["keyword_match"], c["distance"]))
+        top_chunks = all_chunks[:top_k]
 
     logger.info(
-        "RAG hybrid retrieval: query=%r | semantic=%d | total=%d | top_k=%d | sources=%s",
+        "RAG hybrid retrieval: query=%r | rerank=%s | semantic=%d | total=%d | top_k=%d | sources=%s",
         question[:80],
+        use_rerank,
         sum(1 for c in all_chunks if not c["keyword_match"]),
         len(all_chunks),
         len(top_chunks),
@@ -374,7 +410,7 @@ async def query_knowledge(
     )
 
     # 10. Stream de la respuesta
-    async for stream_token in ollama_service.chat_stream(messages, model=model):
+    async for stream_token in llm_service.chat_stream(messages, model=model, think=think):
         yield stream_token
 
 
@@ -382,8 +418,41 @@ async def query_knowledge(
 
 def remove_document_from_index(document_id: int, collection_id: int) -> None:
     """Eliminar todos los chunks de un documento de ChromaDB."""
-    collection_name = _chroma_collection_name(collection_id)
+    collection_name = chroma_collection_name(collection_id)
     chroma_client.delete_documents_by_source(collection_name, str(document_id))
+
+
+# ─── REINDEXADO ──────────────────────────────────────────────────────
+
+async def reindex_all() -> int:
+    """Borra los índices vectoriales y reindexa todos los documentos con el modelo actual.
+
+    Necesario al cambiar de modelo de embeddings (dimensiones distintas).
+    Devuelve el número de documentos encolados.
+    """
+    client = chroma_client.get_chroma_client()
+    for col in client.list_collections():
+        name = col if isinstance(col, str) else col.name
+        if name.startswith(COLLECTION_BASE_PREFIX):
+            chroma_client.delete_collection(name)
+
+    async with async_session() as session:
+        result = await session.execute(select(Document))
+        docs = list(result.scalars().all())
+        for doc in docs:
+            doc.status = "pending"
+            doc.chunk_count = 0
+            doc.error_message = None
+        await session.commit()
+        doc_ids = [d.id for d in docs]
+
+    async def _run() -> None:
+        for doc_id in doc_ids:
+            await ingest_document(doc_id)
+        logger.info("Reindexado completo: %d documentos", len(doc_ids))
+
+    asyncio.create_task(_run())
+    return len(doc_ids)
 
 
 # ─── RESUMEN AUTOMÁTICO ───────────────────────────────────────────────
@@ -405,8 +474,8 @@ async def generate_document_summary(chunks: list[str], filename: str) -> str:
             "content": f"Documento: {filename}\n\nContenido:\n{sample[:2000]}",
         },
     ]
-    summary = await ollama_service.chat_complete(messages)
-    return summary.strip()[:1000]
+    result = await llm_service.chat_complete(messages)
+    return result["content"].strip()[:1000]
 
 
 # ─── SUGERENCIAS DE PREGUNTAS ────────────────────────────────────────
@@ -418,7 +487,7 @@ async def generate_suggested_questions(collection_ids: list[int]) -> list[str]:
     """
     sample_texts: list[str] = []
     for col_id in collection_ids:
-        collection_name = _chroma_collection_name(col_id)
+        collection_name = chroma_collection_name(col_id)
         if not chroma_client.collection_exists(collection_name):
             continue
         result = chroma_client.get_sample(collection_name, n=3)
@@ -446,7 +515,7 @@ async def generate_suggested_questions(collection_ids: list[int]) -> list[str]:
             "content": f"Material:\n{context[:3000]}\n\nGenera 5 preguntas sobre este material.",
         },
     ]
-    response = await ollama_service.chat_complete(messages)
+    response = (await llm_service.chat_complete(messages))["content"]
     lines = [line.strip() for line in response.split("\n") if line.strip()]
     questions: list[str] = []
     for line in lines:
@@ -472,24 +541,14 @@ async def compare_documents(
     chunks_a: list[str] = []
     chunks_b: list[str] = []
 
-    col_name_a = _chroma_collection_name(collection_id_a)
-    col_name_b = _chroma_collection_name(collection_id_b)
+    col_name_a = chroma_collection_name(collection_id_a)
+    col_name_b = chroma_collection_name(collection_id_b)
 
     if chroma_client.collection_exists(col_name_a):
-        res = chroma_client.get_sample(col_name_a, n=5)
-        docs = res.get("documents") or []
-        metas = res.get("metadatas") or []
-        for doc_text, meta in zip(docs, metas):
-            if str(meta.get("source_id")) == str(doc_id_a):
-                chunks_a.append(doc_text)
+        chunks_a = chroma_client.get_document_chunks(col_name_a, str(doc_id_a), n=5)
 
     if chroma_client.collection_exists(col_name_b):
-        res = chroma_client.get_sample(col_name_b, n=5)
-        docs = res.get("documents") or []
-        metas = res.get("metadatas") or []
-        for doc_text, meta in zip(docs, metas):
-            if str(meta.get("source_id")) == str(doc_id_b):
-                chunks_b.append(doc_text)
+        chunks_b = chroma_client.get_document_chunks(col_name_b, str(doc_id_b), n=5)
 
     async with async_session() as session:
         res_a = await session.execute(select(Document).where(Document.id == doc_id_a))
@@ -526,5 +585,5 @@ async def compare_documents(
         },
     ]
 
-    async for stream_token in ollama_service.chat_stream(messages):
+    async for stream_token in llm_service.chat_stream(messages):
         yield stream_token

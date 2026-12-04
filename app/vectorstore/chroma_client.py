@@ -89,3 +89,14 @@ def get_sample(collection_name: str, n: int = 5) -> dict:
     collection = get_or_create_collection(collection_name)
     result = collection.get(limit=n, include=["documents", "metadatas"])
     return result
+
+
+def get_document_chunks(collection_name: str, source_id: str, n: int = 5) -> list[str]:
+    """Primeros n chunks (en orden) de un documento concreto."""
+    collection = get_or_create_collection(collection_name)
+    result = collection.get(where={"source_id": source_id}, include=["documents", "metadatas"])
+    pairs = sorted(
+        zip(result.get("documents") or [], result.get("metadatas") or []),
+        key=lambda p: (p[1] or {}).get("chunk_index", 0),
+    )
+    return [doc for doc, _ in pairs[:n]]

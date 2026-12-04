@@ -12,7 +12,7 @@ from app.schemas.dashboard import (
     SearchCollectionResult,
     StatsResponse,
 )
-from app.services import ollama_service
+from app.services import llm_service
 
 router = APIRouter()
 
@@ -27,9 +27,9 @@ async def get_dashboard(session: AsyncSession = Depends(get_session)):
     total_cols_result = await session.execute(select(func.count(Collection.id)))
     total_collections = total_cols_result.scalar() or 0
 
-    # Ollama models
-    ollama_status = await ollama_service.check_ollama_status()
-    models = ollama_status.get("models", []) if ollama_status["status"] == "ok" else []
+    # Modelos disponibles en LM Studio
+    llm_status = await llm_service.check_status()
+    models = llm_status.get("models", []) if llm_status["status"] == "ok" else []
 
     # Recent documents (last 10)
     recent_docs_result = await session.execute(

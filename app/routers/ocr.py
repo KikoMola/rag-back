@@ -4,7 +4,7 @@ import shutil
 from pathlib import Path
 
 import fitz
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,7 +12,7 @@ from app.config import settings
 from app.database import get_session
 from app.models.ocr import OcrDocument
 from app.schemas.ocr import OcrDocumentListResponse, OcrDocumentResponse
-from app.services.ocr_service import ALLOWED_EXTENSIONS, run_ocr
+from app.services.ocr_service import ALLOWED_EXTENSIONS, OcrEngine, run_ocr
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,7 @@ def _make_thumbnail_b64(filepath: Path) -> str | None:
         return None
 
 
-async def _process_ocr(document_id: int) -> None:
+async def _process_ocr(document_id: int, engine: OcrEngine | None = None) -> None:
     """Tarea en background: ejecuta OCR y actualiza el registro en DB."""
     from app.database import async_session
 
@@ -52,7 +52,7 @@ async def _process_ocr(document_id: int) -> None:
             doc.status = "processing"
             await session.commit()
 
-            markdown, page_count = await run_ocr(Path(doc.filepath), doc.format)
+            markdown, page_count = await run_ocr(Path(doc.filepath), doc.format, engine=engine)
 
             doc.markdown_content = markdown
             doc.page_count = page_count
@@ -68,6 +68,11 @@ async def _process_ocr(document_id: int) -> None:
 async def upload_ocr_document(
     file: UploadFile,
     background_tasks: BackgroundTasks,
+    engine: OcrEngine | None = Query(
+        None,
+        description='Motor de OCR: "docling" (texto fiel, tablas) o "vision" (fotos, letra a mano). '
+        "Por defecto, el configurado en CORE_OCR_ENGINE.",
+    ),
     session: AsyncSession = Depends(get_session),
 ):
     """Sube un archivo (imagen o PDF) y lanza el OCR en background."""
@@ -105,7 +110,7 @@ async def upload_ocr_document(
     await session.commit()
     await session.refresh(doc)
 
-    background_tasks.add_task(_process_ocr, doc.id)
+    background_tasks.add_task(_process_ocr, doc.id, engine)
 
     return doc
 
