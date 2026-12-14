@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     ocr_uploads_dir: Path = data_dir / "ocr_uploads"
     tts_audio_dir: Path = data_dir / "tts_audio"
     tts_models_dir: Path = data_dir / "tts_models"
+    transcription_uploads_dir: Path = data_dir / "transcription_uploads"
+    transcription_models_dir: Path = data_dir / "transcription_models"
 
     # --- TTS ---
     tts_default_voice: str = "ef_dora"
@@ -22,6 +24,11 @@ class Settings(BaseSettings):
     tts_kokoro_voices_file: str = "voices-v1.0.bin"
     tts_piper_base_url: str = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
     tts_piper_voice: str = "es/es_ES/sharvard/medium/es_ES-sharvard-medium"
+
+    # --- Transcripción de vídeo y audio (faster-whisper en CPU) ---
+    transcription_model: str = "large-v3-turbo"
+    transcription_language: str = ""  # vacío = detectar; "es", "en"... para fijarlo
+    transcription_threads: int = 8
 
     # --- LLM local (LM Studio o cualquier servidor compatible con OpenAI) ---
     llm_base_url: str = "http://localhost:1234/v1"
@@ -79,6 +86,8 @@ class Settings(BaseSettings):
         self.ocr_uploads_dir.mkdir(parents=True, exist_ok=True)
         self.tts_audio_dir.mkdir(parents=True, exist_ok=True)
         self.tts_models_dir.mkdir(parents=True, exist_ok=True)
+        self.transcription_uploads_dir.mkdir(parents=True, exist_ok=True)
+        self.transcription_models_dir.mkdir(parents=True, exist_ok=True)
 
     model_config = {
         "env_prefix": "CORE_",

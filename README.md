@@ -143,6 +143,17 @@ La documentación interactiva (Swagger) estará disponible en: **http://localhos
 | `/api/ocr/documents/{id}` | `GET` | Obtener documento OCR con contenido Markdown |
 | `/api/ocr/documents/{id}` | `DELETE` | Eliminar documento OCR y archivo original |
 
+**Transcripción (vídeo y audio a Markdown)**
+
+Usa faster-whisper en CPU. El modelo (~1,6 GB) se descarga la primera vez. El archivo se envía tal cual en el cuerpo y su copia se borra al terminar.
+
+| Ruta | Método | Descripción |
+|------|--------|-------------|
+| `/api/transcriptions?filename=video.mp4` | `POST` | Subir vídeo o audio y transcribirlo en background |
+| `/api/transcriptions` | `GET` | Listar transcripciones con su progreso |
+| `/api/transcriptions/{id}` | `GET` | Obtener transcripción con contenido Markdown |
+| `/api/transcriptions/{id}` | `DELETE` | Eliminar transcripción (la cancela si está en marcha) |
+
 **TTS (texto a voz)**
 
 | Endpoint | Método | Descripción |
@@ -367,6 +378,17 @@ Interactive API docs (Swagger) available at: **http://localhost:8000/docs**
 | `/api/ocr/documents` | `POST` | Upload image or PDF and trigger OCR in background |
 | `/api/ocr/documents/{id}` | `GET` | Get OCR document with Markdown content |
 | `/api/ocr/documents/{id}` | `DELETE` | Delete OCR document and original file |
+
+**Transcription (video and audio to Markdown)**
+
+Uses faster-whisper on CPU. The model (~1.6 GB) is downloaded on first use. The file is sent as the raw request body and its copy is deleted when the job ends.
+
+| Route | Method | Description |
+|-------|--------|-------------|
+| `/api/transcriptions?filename=video.mp4` | `POST` | Upload video or audio and transcribe it in background |
+| `/api/transcriptions` | `GET` | List transcriptions with their progress |
+| `/api/transcriptions/{id}` | `GET` | Get transcription with Markdown content |
+| `/api/transcriptions/{id}` | `DELETE` | Delete transcription (cancels it if running) |
 
 **TTS (text to speech)**
 
