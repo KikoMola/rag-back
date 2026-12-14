@@ -12,6 +12,7 @@ from app.models.conversation import Base
 from app.models.document import Collection, Document  # noqa: F401
 from app.models.ocr import OcrDocument  # noqa: F401
 from app.models.tags import Tag, ConversationTag, DocumentTag  # noqa: F401
+from app.models.transcription import Transcription  # noqa: F401
 from app.models.tts import TtsAudio  # noqa: F401
 from sqlalchemy import text
 
@@ -55,6 +56,19 @@ async def lifespan(application: FastAPI):
                 "WHERE status IN ('pending', 'processing')"
             )
         )
+        await conn.execute(
+            text(
+                "UPDATE transcriptions SET status = 'error', "
+                "error_message = 'La transcripción se interrumpió al reiniciar el servidor' "
+                "WHERE status IN ('pending', 'processing')"
+            )
+        )
+    # Copias de vídeos que dejó a medias una ejecución anterior
+    for leftover in settings.transcription_uploads_dir.iterdir():
+        try:
+            leftover.unlink()
+        except OSError:
+            logger.warning("No se pudo borrar %s", leftover)
     yield
     await engine.dispose()
 
@@ -74,7 +88,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-from app.routers import chat, dashboard, knowledge, ocr, tags, tts  # noqa: E402
+from app.routers import chat, dashboard, knowledge, ocr, tags, transcription, tts  # noqa: E402
 
 app.include_router(dashboard.router, prefix="/api/dashboard", tags=["Dashboard"])
 app.include_router(chat.router, prefix="/api/chat", tags=["Chat"])
@@ -82,3 +96,4 @@ app.include_router(knowledge.router, prefix="/api/knowledge", tags=["Knowledge"]
 app.include_router(tags.router, prefix="/api/tags", tags=["Tags"])
 app.include_router(ocr.router, prefix="/api/ocr", tags=["OCR"])
 app.include_router(tts.router, prefix="/api/tts", tags=["TTS"])
+app.include_router(transcription.router, prefix="/api/transcriptions", tags=["Transcription"])
